@@ -82,7 +82,10 @@ import org.fdroid.index.IndexFormatVersion;
 import org.fdroid.index.RepoManager;
 import org.fdroid.index.RepoUriBuilder;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.nio.ByteBuffer;
@@ -91,6 +94,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import info.guardianproject.netcipher.NetCipher;
 import info.guardianproject.netcipher.proxy.OrbotHelper;
@@ -287,10 +292,65 @@ public class FDroidApp extends Application implements androidx.work.Configuratio
         Glide.get(getApplicationContext()).clearMemory();
     }
 
+    /**
+     * Pre-seed the F-Droid database from assets if it doesn't exist yet.
+     * This allows apps to be available immediately on first boot without
+     * waiting for the initial repository sync.
+     *
+     * The pre-seeded database is stored in assets as fdroid_db.zip and is
+     * generated at ROM build time with the latest F-Droid repository index.
+     */
+    private void ensureDatabaseSeeded() {
+        File dbFile = getDatabasePath("fdroid_db");
+
+        // Skip if database already exists and has content
+        if (dbFile.exists() && dbFile.length() > 0) {
+            Log.d(TAG, "Database already exists, skipping pre-seed");
+            return;
+        }
+
+        Log.i(TAG, "Pre-seeding F-Droid database from assets...");
+        try {
+            InputStream assetStream = getAssets().open("fdroid_db.zip");
+            ZipInputStream zipStream = new ZipInputStream(assetStream);
+
+            ZipEntry entry;
+            while ((entry = zipStream.getNextEntry()) != null) {
+                if (entry.getName().equals("fdroid_db")) {
+                    // Ensure parent directory exists
+                    File dbDir = dbFile.getParentFile();
+                    if (dbDir != null && !dbDir.exists()) {
+                        dbDir.mkdirs();
+                    }
+
+                    // Copy database file
+                    FileOutputStream out = new FileOutputStream(dbFile);
+                    byte[] buffer = new byte[8192];
+                    int len;
+                    while ((len = zipStream.read(buffer)) > 0) {
+                        out.write(buffer, 0, len);
+                    }
+                    out.close();
+                    Log.i(TAG, "Database pre-seeded successfully: " + dbFile.length() + " bytes");
+                    break;
+                }
+            }
+            zipStream.close();
+            assetStream.close();
+        } catch (IOException e) {
+            // Asset file might not exist - this is fine, just log and continue
+            Log.d(TAG, "No pre-seeded database found in assets: " + e.getMessage());
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         instance = this;
+
+        // Pre-seed database BEFORE any database access
+        ensureDatabaseSeeded();
+
         if (BuildConfig.DEBUG) {
             StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder()
                     .detectAll()
